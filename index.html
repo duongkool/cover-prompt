@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="vi">
+
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Caption/Veo Formatter</title>
+    <style>
+        body {
+            font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif;
+            margin: 16px;
+        }
+
+        .grid {
+            display: grid;
+            grid-template-columns: 1fr;
+            gap: 12px;
+        }
+
+        textarea {
+            width: 100%;
+            min-height: 220px;
+            padding: 12px;
+            line-height: 1.4;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        }
+
+        .row {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+
+        button {
+            padding: 10px 12px;
+            cursor: pointer;
+        }
+
+        .hint {
+            color: #444;
+            font-size: 13px;
+        }
+
+        @media (min-width: 1100px) {
+            .grid {
+                grid-template-columns: 1fr 1fr;
+            }
+
+            textarea {
+                min-height: 70vh;
+            }
+        }
+    </style>
+</head>
+
+<body>
+    <h2>Caption/Veo Formatter</h2>
+    <div class="hint">
+        Dán dạng thô có các khối: TITLE + "Caption:" + "Veo Prompt:" (có thể có emoji). Bấm Format để ra dạng đánh số và
+        xuống dòng.
+    </div>
+
+    <div class="row" style="margin: 12px 0;">
+        <button id="btnFormat">Format</button>
+        <button id="btnCopy">Copy output</button>
+        <button id="btnClear">Clear</button>
+    </div>
+
+    <div class="grid">
+        <div>
+            <div class="hint">Input</div>
+            <textarea id="input" placeholder="Dán nội dung thô vào đây..."></textarea>
+        </div>
+        <div>
+            <div class="hint">Output</div>
+            <textarea id="output" placeholder="Kết quả format sẽ hiện ở đây..."></textarea>
+        </div>
+    </div>
+
+    <script>
+        const $in = document.getElementById('input');
+        const $out = document.getElementById('output');
+
+        function normalizeNewlines(s) {
+            return (s || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+        }
+
+        function cleanSpaces(s) {
+            return (s || '')
+                .replace(/[ \t]+\n/g, '\n')
+                .replace(/\n[ \t]+/g, '\n')
+                .replace(/[ \t]{2,}/g, ' ')
+                .trim();
+        }
+
+        function ensureLabelOnNewLine(block) {
+            // đảm bảo "Caption:" và "Veo Prompt:" bắt đầu dòng mới để dễ parse
+            return block
+                .replace(/\s*(Caption:)\s*/gi, '\n$1 ')
+                .replace(/\s*(Veo Prompt:)\s*/gi, '\n$1 ');
+        }
+
+        function splitBlocks(text) {
+            // Tách theo pattern: (TITLE ... ) Caption: ... Veo Prompt: ...
+            // Dùng regex "non-greedy" để ăn đúng từng khối.
+            const re = /([\s\S]*?)(?=\bCaption:\b)/gi;
+            // Cách làm:
+            // - Trước tiên chuẩn hoá để chắc chắn có newline trước Caption/Veo.
+            // - Sau đó split theo các lần xuất hiện Caption: + Veo Prompt:
+            // - Mỗi "block" kỳ vọng: TITLE line(s) + Caption + Veo Prompt
+            const t = ensureLabelOnNewLine(cleanSpaces(normalizeNewlines(text)));
+
+            // Tách thô bằng việc tìm mọi vị trí "Caption:" rồi backtrack để lấy TITLE phía trên.
+            // Đơn giản hơn: cắt theo "Veo Prompt:" vì mỗi block chắc có nó.
+            const rough = t.split(/\n(?=Veo Prompt:\s)/i); // giữ Veo Prompt ở đầu chunk
+            // Nhưng chunk hiện tại chỉ có Veo Prompt; phần trước đó (Title+Caption) nằm ở chunk trước.
+            // Nên thay vì vậy, ta parse theo block bằng regex tổng.
+            const blockRe = /([\s\S]*?)\nCaption:\s*([\s\S]*?)\nVeo Prompt:\s*([\s\S]*?)(?=\n{2,}|\n[A-Z0-9"'][A-Z0-9\s"'.\-:()!?]+?\nCaption:|\s*$)/g;
+            const blocks = [];
+            let m;
+            while ((m = blockRe.exec(t)) !== null) {
+                const titleRaw = cleanSpaces(m[1]).replace(/^\d+\.\s*/, '').trim();
+                const captionRaw = cleanSpaces(m[2]);
+                const veoRaw = cleanSpaces(m[3]);
+                if (titleRaw || captionRaw || veoRaw) blocks.push({ titleRaw, captionRaw, veoRaw });
+            }
+
+            // fallback: nếu regex không match gì, coi như 1 block
+            if (!blocks.length && t.trim()) {
+                return [{ titleRaw: 'UNTITLED', captionRaw: t.trim(), veoRaw: '' }];
+            }
+            return blocks;
+        }
+
+        function formatBlock(idx, b) {
+            // Title: in hoa (giữ nguyên dấu ngoặc/ký tự), gọn 1 dòng
+            let title = b.titleRaw
+                .split('\n')
+                .filter(Boolean)[0] || 'UNTITLED';
+
+            title = title
+                .replace(/^THE\s+/i, 'THE ')
+                .toUpperCase();
+
+            const caption = b.captionRaw.trim();
+            const veo = b.veoRaw.trim();
+
+            // Veo prompt xuống dòng đẹp hơn: tách theo câu (". ") hoặc "; " hoặc " Transition " nếu có
+            let veoPretty = veo
+                .replace(/\s+Transition to\s*/gi, '\nTransition to ')
+                .replace(/;\s+/g, ';\n')
+                .replace(/\. \s+/g, '.\n')
+                .replace(/\n{2,}/g, '\n')
+                .trim();
+
+            const lines = [];
+            lines.push(`${idx}. ${title}`);
+            if (caption) lines.push(`Caption: ${caption}`);
+            if (veoPretty) lines.push(`Veo Prompt:\n${veoPretty}`);
+            return lines.join('\n');
+        }
+
+        function formatAll(text) {
+            const blocks = splitBlocks(text);
+            return blocks.map((b, i) => formatBlock(i + 1, b)).join('\n\n');
+        }
+
+        document.getElementById('btnFormat').addEventListener('click', () => {
+            $out.value = formatAll($in.value);
+        });
+
+        document.getElementById('btnCopy').addEventListener('click', async () => {
+            if (!$out.value.trim()) return;
+            await navigator.clipboard.writeText($out.value);
+        });
+
+        document.getElementById('btnClear').addEventListener('click', () => {
+            $in.value = '';
+            $out.value = '';
+        });
+    </script>
+</body>
+
+</html>
